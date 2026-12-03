@@ -186,6 +186,20 @@ def _seed_cookie_file() -> str | None:
     return path
 
 
+# Substrings that identify a *per-stream* failure rather than a shared-IP
+# condition. A 403 warning can accompany these (YouTube returns 403 for
+# plenty of reasons), but the raised message names a concrete, stream-local
+# problem, so it must never be escalated into a run-wide rate limit that
+# defers every subsequent stream.
+_ORDINARY_MARKERS = (
+    "no video formats found",
+    "video unavailable",
+    "private video",
+    "this video is unavailable",
+    "video has been removed",
+)
+
+
 def _classify(message: str, warnings: list[str]) -> str | None:
     """Classify a failed extraction: 'login', 'rate-limit', or None (ordinary).
 
@@ -194,14 +208,24 @@ def _classify(message: str, warnings: list[str]) -> str | None:
     into warnings and then raises a bare "Failed to extract any player
     response" that carries no status code, so the exception alone can never
     tell a rate limit apart.
+
+    Per-stream failures (e.g. "No video formats found") take precedence over
+    the shared-IP markers: those are properties of one channel / one client
+    strategy, not of the runner's egress IP, and escalating them would defer
+    the whole batch on a single bad stream.
     """
     text = "\n".join((message, *warnings)).lower()
 
-    if any(marker in text for marker in _RATE_LIMIT_MARKERS):
-        return "rate-limit"
+    if any(marker in text for marker in _ORDINARY_MARKERS):
+        return None
 
+    # Login markers first: a dead session needs a human, not a backoff, and
+    # a 403 can carry "sign in to confirm" wording.
     if any(marker in text for marker in _LOGIN_MARKERS):
         return "login"
+
+    if any(marker in text for marker in _RATE_LIMIT_MARKERS):
+        return "rate-limit"
 
     return None
 

@@ -53,7 +53,8 @@ GitHub Actions cron (30 min, fresh runner each run)
 | `.github/workflows/resolve-streams.yml` | 30-min cron + manual dispatch; installs Deno + yt-dlp + curl_cffi, commits document |
 | `data/streams.json` | Published audio-only URLs; public, committed by the cron |
 | `tests/test_resolver.py` | Seam 1: stubbed yt-dlp, asserts on emitted document shape/status/exit-code |
-| `.lofi` | zsh client: json backend (default) + relay fallback, cover art, cava, restart loop |
+| `lofi-bash` | bash client: json/worker/relay backends, cover art, cava, restart loop |
+| `lofi-zsh` | zsh edition of the same client |
 | `docs/migration-setup.html` | Owner setup guide (steps 1–6) for this migration |
 
 ## Operational facts

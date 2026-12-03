@@ -178,6 +178,14 @@ def _impersonate_target() -> ImpersonateTarget | None:
 def _is_rate_limited(message: str, warnings: list[str]) -> bool:
     """Whether YouTube throttled this egress IP rather than rejecting the session."""
     text = "\n".join((message, *warnings)).lower()
+
+    # Per-stream failures are not an IP-level condition, even when a 403
+    # warning is in the mix.
+    if "no video formats found" in text:
+        return False
+    if any(marker in text for marker in _LOGIN_MARKERS):
+        return False
+
     return any(marker in text for marker in _RATE_LIMIT_MARKERS)
 
 

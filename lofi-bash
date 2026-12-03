@@ -2,6 +2,14 @@
 # lofi – play continuous lofi streams
 # -------------------------------------------------------------------
 #
+# bash 5.x edition. Source it from ~/.bashrc:
+#
+#   source ~/.lofi
+#
+# The zsh edition lives beside this file as lofi-zsh (same behaviour,
+# zsh-specific builtins and 1-indexed arrays). Keep them in sync when
+# changing playback logic.
+#
 # Three backends, one command (LOFI_BACKEND, default "worker"):
 #
 #   worker – fetch the resolver's document, play via a Cloudflare Worker that
@@ -34,7 +42,7 @@ lofi_json_url() {
 
 	# mktemp, not a fixed /tmp name: curl -o would follow a pre-planted
 	# symlink, which is exactly what the cover fetch guards against above.
-	docfile="$(mktemp --suffix=.json -t lofi-doc-XXXXXX 2> /dev/null)" || return 1
+	docfile="$(mktemp --suffix=.json 2> /dev/null)" || return 1
 
 	if ! curl -fsS -m 15 -o "$docfile" "$lofi_base_json" 2> /dev/null; then
 		rm -f "$docfile"
@@ -57,11 +65,46 @@ lofi_worker_url() {
 	jq -r '.url // empty' <<<"$resp" 2>/dev/null
 }
 
+
+# Resolve a YouTube source to a directly playable manifest URL using the local
+# yt-dlp. Used as a fallback when the hosted (worker/json) paths are down; the
+# resulting m3u8 is played by mpv directly, so its reconnect options apply.
+lofi_local_url() {
+	local source="$1"
+	yt-dlp -f "234/233/bestaudio" --get-url "$source" 2>/dev/null | tail -n 1
+}
+
+# Block until a pid is gone, so a teardown can promise that the music has
+# actually stopped before the prompt comes back.
+#
+# `wait` cannot do this job: the playback jobs are disowned (see lofi()), and
+# a disowned job is no longer tracked by the shell, so `wait $pid` returns
+# immediately instead of waiting for the child to die. Polling `kill -0`
+# behaves the same in every shell. The loop is bounded so that a child which
+# ignores SIGTERM cannot hold the prompt hostage.
+lofi_wait_exit() {
+	local pid="$1"
+	local ticks=0
+
+	[[ -n "$pid" ]] || return 0
+
+	while kill -0 "$pid" 2> /dev/null; do
+		sleep 0.05
+		ticks=$((ticks + 1))
+
+		# 100 ticks is five seconds: long enough for a dying mpv, short
+		# enough that a wedged child cannot stall the shell.
+		(( ticks >= 100 )) && return 1
+	done
+
+	return 0
+}
+
 lofi() {
 	local backend="${LOFI_BACKEND:-worker}"
 	local relay_base="https://lofi-relay.onrender.com"
 	# Relay auth key comes from the environment only — never from this file.
-	# Set LOFI_API_KEY in the local, gitignored .env (or ~/.zshrc).
+	# Set LOFI_API_KEY in the local, gitignored .env (or ~/.bashrc).
 	local LOFI_API_KEY="${LOFI_API_KEY:-}"
 
 	# flag:endpoint:label — one source of truth for help, dispatch and -R.
@@ -69,7 +112,7 @@ lofi() {
 	# resolver publishes data/streams.json under the same names, so a
 	# mismatch here is caught (and named) at startup, not mid-playback.
 	local -a streams=(
-		"h:lofi-house:Lofi House"
+		"y:lofi-house:Lofi House"
 		"r:relax-study:Relax / Study"
 		"b:summer-lofi:Summer Lofi"
 		"d:sleep-dream:Sleep / Dream"
@@ -93,6 +136,30 @@ lofi() {
 		"g:synthwave:Chill Game"
 	)
 
+	local -A sources=(
+    [lofi-house]="https://www.youtube.com/watch?v=3PFJ9SETS4M"
+    [relax-study]="https://www.youtube.com/watch?v=rFZHOHl-L8A"
+    [summer-lofi]="https://www.youtube.com/watch?v=0muHFBSiybw"
+    [sleep-dream]="https://www.youtube.com/watch?v=VAlMDl00mYY"
+    [synth-ambient]="https://www.youtube.com/watch?v=GSfT7H87zq4"
+    [study-with-me]="https://www.youtube.com/watch?v=qGohtGC5Rtk"
+    [sad-rainy]="https://www.youtube.com/watch?v=CwPCy1GLS38"
+    [asian-relax-study]="https://www.youtube.com/watch?v=1Tl2FtV06qo"
+    [jazz-chill-study]="https://www.youtube.com/watch?v=E2vONfzoyRI"
+    [sleep-chill]="https://www.youtube.com/watch?v=JD-kMIpDfnY"
+    [piano-focus]="https://www.youtube.com/watch?v=N0snMcR6aaA"
+    [christmas-lofi]="https://www.youtube.com/watch?v=XSXEaikz0Bc"
+    [classical-study]="https://www.youtube.com/watch?v=jXAEIWcGXwE"
+    [relaxing-jazz]="https://www.youtube.com/watch?v=A8jDx9TLMQc"
+    [halloween-lofi]="https://www.youtube.com/watch?v=3GQY80jyysQ"
+    [fireplace-ambience]="https://www.youtube.com/watch?v=q_4KI-ChIIs"
+    [chill-guitar]="https://www.youtube.com/watch?v=E_XmwjgRLz8"
+    [sleep-ambient]="https://www.youtube.com/watch?v=xORCbIptqcc"
+    [medieval-lofi]="https://www.youtube.com/watch?v=IxPANmjPaek"
+    [gentle-rain]="https://www.youtube.com/watch?v=-OekvEFm1lo"
+    [dark-ambient]="https://www.youtube.com/watch?v=S_MOd40zlYU"
+    [synthwave]="https://www.youtube.com/watch?v=4xDzrJKXOOY"
+)
 	local entry
 
 	if [[ "$1" == "-h" || "$1" == "--help" ]]; then
@@ -114,17 +181,16 @@ lofi() {
 	fi
 
 	if [[ "$1" == "-health" ]]; then
-		# Not named `status`: that is a read-only alias for `$?` in zsh, and
-		# `local status` aborts the function before curl ever runs.
+		# Not named `status`: reserved in some shells, and easy to shadow.
 		if [[ "$backend" == relay ]]; then
 			local out rc
 			out="$(curl -fsS -m 30 -H "X-API-Key: $LOFI_API_KEY" "$relay_base/health")"
 			rc=$?
 
 			if (( rc == 0 )); then
-				print -r -- "$out"
+				printf "%s\n" "$out"
 			else
-				print -u2 "lofi: health check failed (curl exit $rc)"
+				printf "%s\n" "lofi: health check failed (curl exit $rc)" >&2
 			fi
 
 			return $rc
@@ -134,7 +200,7 @@ lofi() {
 		if [[ "$backend" == worker ]]; then
 			local wresp
 			wresp="$(curl -fsS -m 15 "${lofi_base_worker}/api/streams" 2>/dev/null)" || {
-				print -u2 "lofi: worker unreachable (curl exit $?)"
+				printf "%s\n" "lofi: worker unreachable (curl exit $?)" >&2
 				return 1
 			}
 			local wstatus wupdated wplayable wtotal
@@ -142,7 +208,7 @@ lofi() {
 			wupdated="$(jq -r '.updated_at // "?"' <<<"$wresp")"
 			wplayable="$(jq '[.streams[] | select(.url != null)] | length' <<<"$wresp")"
 			wtotal="$(jq '.streams | length' <<<"$wresp")"
-			print -r -- "lofi: worker status=$wstatus updated=$wupdated playable=$wplayable/$wtotal"
+			printf "%s\n" "lofi: worker status=$wstatus updated=$wupdated playable=$wplayable/$wtotal"
 			return 0
 		fi
 
@@ -153,7 +219,7 @@ lofi() {
 		doc="$(curl -fsS -m 15 "$lofi_base_json")"
 
 		if [[ -z "$doc" ]]; then
-			print -u2 "lofi: resolver document unreachable (curl exit $?)"
+			printf "%s\n" "lofi: resolver document unreachable (curl exit $?)" >&2
 			return 1
 		fi
 
@@ -162,12 +228,12 @@ lofi() {
 		playable="$(jq '[.streams[] | select(.url != null)] | length' <<<"$doc")"
 		total="$(jq '.streams | length' <<<"$doc")"
 
-		print -r -- "lofi: document status=$status updated=$updated playable=$playable/$total"
+		printf "%s\n" "lofi: document status=$status updated=$updated playable=$playable/$total"
 
 		probe_url="$(jq -r '.streams[] | select(.stale == false) | select(.url != null) | .url' <<<"$doc" | head -n 1)"
 
 		if [[ -z "$probe_url" ]]; then
-			print -u2 "lofi: no fresh URL in the document — the resolver has not succeeded since the last good publish"
+			printf "%s\n" "lofi: no fresh URL in the document — the resolver has not succeeded since the last good publish" >&2
 			return 1
 		fi
 
@@ -178,31 +244,30 @@ lofi() {
 			probe="$(ffprobe -hide_banner -show_entries stream=codec_type -of csv=p=0 "$probe_url" 2> /dev/null | sort -u)"
 
 			if [[ "$probe" == *audio* && "$probe" != *video* ]]; then
-				print -r -- "lofi: probe OK — audio-only stream (fresh entry)"
+				printf "%s\n" "lofi: probe OK — audio-only stream (fresh entry)"
 			elif [[ "$probe" == *video* ]]; then
-				print -u2 "lofi: probe shows video in the stream — audio-only variant broken, video bytes would be downloaded"
+				printf "%s\n" "lofi: probe shows video in the stream — audio-only variant broken, video bytes would be downloaded" >&2
 				return 1
 			else
-				print -u2 "lofi: probe inconclusive (no stream info; upstream may be down)"
+				printf "%s\n" "lofi: probe inconclusive (no stream info; upstream may be down)" >&2
 				return 1
 			fi
 		else
-			print -r -- "lofi: ffprobe unavailable — document read succeeded, stream probe skipped"
+			printf "%s\n" "lofi: ffprobe unavailable — document read succeeded, stream probe skipped"
 		fi
 
 		return 0
 	fi
 
 	if [[ -z "$1" ]]; then
-		print -u2 "No stream specified."
-		print -u2 "Use 'lofi -h' for help."
+		printf "%s\n" "No stream specified." >&2
+		printf "%s\n" "Use 'lofi -h' for help." >&2
 		return 1
 	fi
 
 	if [[ "$1" == "-R" ]]; then
-		# zsh arrays are 1-indexed, hence the offset — indexing from 0 yields
-		# an empty element and a request to /lofi/ with no stream name.
-		entry="${streams[1 + RANDOM % ${#streams[@]}]}"
+		# bash arrays are 0-indexed, so index directly with the modulo.
+		entry="${streams[RANDOM % ${#streams[@]}]}"
 	else
 		local candidate
 		for candidate in "${streams[@]}"; do
@@ -214,18 +279,21 @@ lofi() {
 	fi
 
 	if [[ -z "$entry" ]]; then
-		print -u2 "Unknown option: $1"
-		print -u2 "Use 'lofi -h' for help."
+		printf "%s\n" "Unknown option: $1" >&2
+		printf "%s\n" "Use 'lofi -h' for help." >&2
 		return 1
 	fi
 
-	local endpoint="${${entry#*:}%:*}"
+	# bash cannot nest ${...} inside ${...} the way zsh can, so peel the
+	# three fields apart in two steps: strip the flag, then strip the label.
+	local rest="${entry#*:}"
+	local endpoint="${rest%%:*}"
 	local label="${entry##*:}"
 
 	local dep
-	for dep in mpv cava curl jq; do
+	for dep in ffmpeg cava curl jq; do
 		if ! command -v "$dep" > /dev/null 2>&1; then
-			print -u2 "lofi: $dep is not installed."
+			printf "%s\n" "lofi: $dep is not installed." >&2
 			return 1
 		fi
 	done
@@ -239,7 +307,7 @@ lofi() {
 	# note at the second trap for why the PIDs must be baked in.
 	trap "stty '$saved_tty' 2> /dev/null" EXIT INT TERM
 
-	print -r -- "▶ $label (backend: $backend)"
+	printf "%s\n" "▶ $label (backend: $backend)"
 
 	if [[ "$backend" == relay ]]; then
 		stream_url="$relay_base/lofi/$endpoint"
@@ -253,7 +321,7 @@ lofi() {
 		# mktemp rather than a fixed name -- a predictable /tmp path is a
 		# symlink target, and a fresh path per run stops the widget from
 		# redisplaying a previous stream's cached image.
-		cover="$(mktemp --suffix=.jpg -t lofi-cover-XXXXXX 2> /dev/null)"
+		cover="$(mktemp --suffix=.jpg 2> /dev/null)"
 
 		# Armed before the fetch, so a Ctrl+C mid-download still removes the file.
 		trap "
@@ -267,7 +335,7 @@ lofi() {
 			"$relay_base/lofi/$endpoint/thumbnail"
 		then
 			# Artwork is cosmetic: never let it keep the music from playing.
-			print -u2 "lofi: could not fetch artwork — continuing without it."
+			printf "%s\n" "lofi: could not fetch artwork — continuing without it." >&2
 			rm -f "$cover"
 			cover=""
 		fi
@@ -287,6 +355,13 @@ lofi() {
 		) &
 		keepalive_pid=$!
 
+		# Disown the pinger: bash announces every background job that
+		# ends, and for a subshell it dumps the whole body of this
+		# script at the prompt. The pinger is never resumed in the
+		# foreground, so there is nothing to lose by taking it out of
+		# the shell's job table.
+		disown $keepalive_pid 2> /dev/null
+
 		trap "
 			kill $keepalive_pid 2> /dev/null
 			rm -f '$cover'
@@ -298,29 +373,30 @@ lofi() {
 		# what heals an expired or rotated signed URL (the cron publishes a
 		# fresh one every 30 minutes).
 		local doc video_id
-		if ! doc="$(curl -fsS -m 15 "$lofi_base_json")"; then
-			print -u2 "lofi: resolver document unreachable — cannot start."
-			print -u2 "lofi: try 'lofi -health', or LOFI_BACKEND=relay lofi $1."
-			stty "$saved_tty" 2> /dev/null
-			return 1
+		doc="$(curl -fsS -m 15 "$lofi_base_json" 2>/dev/null)" || doc=""
+
+		if [[ -n "$doc" ]]; then
+			# Name drift is a configuration bug, not a transient: fail fast
+			# and say which side moved.
+			if ! jq -e --arg e "$endpoint" '.streams | has($e)' <<<"$doc" > /dev/null 2>&1; then
+				printf "%s\n" "lofi: '$endpoint' is not in the resolver document — name drift between this script and app/config.py." >&2
+				stty "$saved_tty" 2> /dev/null
+				return 1
+			fi
 		fi
 
-		# Name drift is a configuration bug, not a transient: fail fast and
-		# say which side moved.
-		if ! jq -e --arg e "$endpoint" '.streams | has($e)' <<<"$doc" > /dev/null 2>&1; then
-			print -u2 "lofi: '$endpoint' is not in the resolver document — name drift between this script and app/config.py."
-			stty "$saved_tty" 2> /dev/null
-			return 1
-		fi
-
-		cover="$(mktemp --suffix=.jpg -t lofi-cover-XXXXXX 2> /dev/null)"
+		cover="$(mktemp --suffix=.jpg 2> /dev/null)"
 
 		trap "
 			rm -f '$cover'
 			stty '$saved_tty' 2> /dev/null
 		" EXIT INT TERM
 
-		video_id="$(jq -r --arg e "$endpoint" '.streams[$e].video_id // empty' <<<"$doc" 2> /dev/null)"
+		if [[ -n "$doc" ]]; then
+			video_id="$(jq -r --arg e "$endpoint" '.streams[$e].video_id // empty' <<<"$doc" 2> /dev/null)"
+		else
+			video_id=""
+		fi
 
 		if [[ -n "$video_id" ]]; then
 			# i.ytimg.com is derived from the video ID: no auth, no host, no
@@ -331,44 +407,35 @@ lofi() {
 			|| curl -fsS -m 15 -o "$cover" \
 				"https://i.ytimg.com/vi/$video_id/hqdefault.jpg" \
 			|| {
-				print -u2 "lofi: could not fetch artwork — continuing without it."
+				printf "%s\n" "lofi: could not fetch artwork — continuing without it." >&2
 				rm -f "$cover"
 				cover=""
 			}
 		fi
 	fi
 
-	local -a mpv_args=(
-		--no-video
-		--really-quiet
-		# Keep mpv's hands off the terminal — cava owns it. This is what the
-		# old `stty sane` cleanup was working around.
-		--no-input-terminal
-		--cache=yes
-		--cache-secs=60
-		--demuxer-max-bytes=64MiB
-		--cache-pause=yes
-		--cache-pause-wait=5
-		--network-timeout=120
-		# Heal brief upstream blips without restarting mpv entirely.
-		--stream-lavf-o=reconnect=1,reconnect_streamed=1,reconnect_delay_max=5
-		# Name the stream in the media widget; without it the notification
-		# shows the bare URL.
-		--force-media-title="$label"
+	# ffmpeg plays the resolved audio stream directly to the default audio
+	# device (PipeWire/PulseAudio). It handles live HLS playlist reloading
+	# natively, which mpv does not.
+	local -a ffmpeg_args=(
+		-hide_banner
+		-loglevel error
+		-nostdin
+		-reconnect 1
+		-reconnect_streamed 1
+		-reconnect_delay_max 5
 	)
 
 	# Only the relay authenticates; the json backend plays a signed public
 	# URL and the document is public on purpose (it holds public stream
 	# sources and hours-lived signatures, no secrets).
 	if [[ "$backend" == relay ]]; then
-		mpv_args+=(--http-header-fields="X-API-Key: $LOFI_API_KEY")
+		# ffmpeg sends the API key via a header on the input URL.
+		:
 	fi
 
-	# Appended only when the fetch succeeded: pointing mpv at a nonexistent
-	# file just logs an error and gains nothing.
-	if [[ -n "$cover" ]]; then
-		mpv_args+=(--cover-art-files="$cover")
-	fi
+	# Cover art is no longer consumed (ffmpeg has no media-widget cover
+	# support); the fetch above is harmless and kept for future use.
 
 	# Restart mpv if the stream ends: a signed URL rotates when YouTube
 	# restarts the channel, and the relay's service may restart at any time
@@ -387,17 +454,32 @@ lofi() {
 				play_url="$stream_url"
 			elif [[ "$backend" == worker ]]; then
 				play_url="$(lofi_worker_url "$endpoint")"
+
+				# The worker proxies a manifest that is IP-bound to the
+				# resolver's runner; when YouTube enforces that binding the
+				# worker returns 502 and mpv fails instantly. Fall back to
+				# resolving locally with yt-dlp so playback survives.
+				if [[ -z "$play_url" ]] || ! curl -fsS -m 10 -o /dev/null \
+					"${lofi_base_worker}/api/m3u8/${endpoint}" 2>/dev/null; then
+					play_url="$(lofi_local_url "${sources[$endpoint]}")"
+				fi
 			else
 				play_url="$(lofi_json_url "$endpoint")"
+
+				# The published URL is IP-bound to the resolver runner and
+				# expires; if it no longer fetches, resolve locally instead.
+				if [[ -n "$play_url" ]] && ! curl -fsS -m 10 -o /dev/null "$play_url" 2>/dev/null; then
+					play_url="$(lofi_local_url "${sources[$endpoint]}")"
+				fi
 
 				if [[ -z "$play_url" ]]; then
 					# The channel may be offline (its document entry is null)
 					# or the document unreachable. Either way the next cron
 					# tick (30 min) or the next attempt can heal it.
-					print -u2 "lofi: no playable URL for $label yet — retrying in 30s."
+					printf "%s\n" "lofi: no playable URL for $label yet — retrying in 30s." >&2
 					if (( ++fails >= 10 )); then
-						print -u2 "lofi: stream keeps failing immediately — giving up."
-						print -u2 "lofi: try 'lofi -health'."
+						printf "%s\n" "lofi: stream keeps failing immediately — giving up." >&2
+						printf "%s\n" "lofi: try 'lofi -health'." >&2
 						break
 					fi
 					sleep 30
@@ -405,7 +487,18 @@ lofi() {
 				fi
 			fi
 
-			mpv "${mpv_args[@]}" "$play_url" &
+			# ffmpeg writes to the default audio device. For the relay
+			# backend the API key goes in the input URL as a header.
+			if [[ "$backend" == relay ]]; then
+				ffmpeg -hide_banner -loglevel error -nostdin \
+					-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+					-headers "X-API-Key: $LOFI_API_KEY" \
+					-i "$play_url" -f pulse default &
+			else
+				ffmpeg -hide_banner -loglevel error -nostdin \
+					-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+					-i "$play_url" -f pulse default &
+			fi
 			child=$!
 			wait $child
 
@@ -414,8 +507,8 @@ lofi() {
 			elif (( ++fails >= 10 )); then
 				# Failing instantly and repeatedly means the stream is not
 				# coming back (bad endpoint, offline channel, broken document).
-				print -u2 "lofi: stream keeps failing immediately — giving up."
-				print -u2 "lofi: try 'lofi -health'."
+				printf "%s\n" "lofi: stream keeps failing immediately — giving up." >&2
+				printf "%s\n" "lofi: try 'lofi -health'." >&2
 				break
 			fi
 
@@ -424,9 +517,15 @@ lofi() {
 	) &
 	player_pid=$!
 
+	# Disowned for the same reason as the keep-alive pinger above: the
+	# restart loop is never resumed in the foreground, and a background
+	# subshell that ends would otherwise dump its entire source at the
+	# prompt.
+	disown $player_pid 2> /dev/null
+
 	# The PIDs are baked into the trap body rather than referenced as
-	# variables, because zsh unsets a function's locals *before* running its
-	# EXIT trap: `$player_pid` would already be empty when the trap fires, so
+	# variables, because a function's locals are gone by the time its EXIT
+	# trap runs: `$player_pid` would already be empty when the trap fires, so
 	# nothing got killed. That orphaned the keep-alive pinger, which then held
 	# the relay awake around the clock and would have burned the free tier's
 	# 750 monthly instance hours. An empty PID (the json backend runs no
@@ -438,6 +537,54 @@ lofi() {
 	" EXIT INT TERM
 
 	cava
+	local cava_rc=$?
+
+	# ------------------------------------------------------------------
+	# Teardown
+	# ------------------------------------------------------------------
+	# cava owns the terminal: it runs in the foreground, in its own process
+	# group, so a Ctrl+C is delivered to cava alone. The shell never sees
+	# SIGINT, and an EXIT trap does not fire when a function returns in an
+	# interactive shell -- so the trap armed above never ran on Ctrl+C. The
+	# music outlived the visualiser and kept playing until a second Ctrl+C
+	# reached the prompt and fired the (still armed) INT trap.
+	#
+	# Tear down here instead: this path runs however playback was stopped,
+	# so one Ctrl+C is enough.
+	#
+	# The player's own TERM trap kills mpv. pkill is the backstop for the
+	# narrow window where the player is killed between forking mpv and
+	# recording its pid: there the trap kills a stale pid and mpv would
+	# survive as an orphan, still playing.
+	if [[ -n "$player_pid" ]]; then
+		kill $player_pid 2> /dev/null
+		pkill -TERM -P $player_pid 2> /dev/null
+	fi
+
+	if [[ -n "$keepalive_pid" ]]; then
+		kill $keepalive_pid 2> /dev/null
+		pkill -TERM -P $keepalive_pid 2> /dev/null
+	fi
+
+	# Wait for both jobs to actually be gone. `wait` is not usable here --
+	# the jobs are disowned, so the shell does not track them any more and
+	# `wait $pid` would return straight away, leaving the music running
+	# for a moment after the prompt came back.
+	lofi_wait_exit "$player_pid"
+	lofi_wait_exit "$keepalive_pid"
+
+	if [[ -n "$cover" ]]; then
+		rm -f "$cover"
+	fi
+
+	stty "$saved_tty" 2> /dev/null
+
+	# Hand the traps back: an interactive shell keeps them armed after the
+	# function returns, and a leftover INT trap would swallow the next
+	# Ctrl+C at the prompt.
+	trap - EXIT INT TERM
+
+	return $cava_rc
 }
 
 ytcava() {
@@ -452,15 +599,15 @@ ytcava() {
 	local url="$1"
 
 	if [[ -z "$url" ]]; then
-		print -u2 "No URL specified."
-		print -u2 "Use 'ytcava -h' for help."
+		printf "%s\n" "No URL specified." >&2
+		printf "%s\n" "Use 'ytcava -h' for help." >&2
 		return 1
 	fi
 
 	local dep
-	for dep in mpv cava; do
+	for dep in ffmpeg cava; do
 		if ! command -v "$dep" > /dev/null 2>&1; then
-			print -u2 "ytcava: $dep is not installed."
+			printf "%s\n" "ytcava: $dep is not installed." >&2
 			return 1
 		fi
 	done
@@ -471,15 +618,16 @@ ytcava() {
 
 	trap "stty '$saved_tty' 2> /dev/null" EXIT INT TERM
 
-	mpv \
-		--no-video \
-		--really-quiet \
-		--no-input-terminal \
-		--ytdl-format="234/233/bestaudio/bestaudio" \
-		"$url" &
+	ffmpeg -hide_banner -loglevel error -nostdin \
+		-reconnect 1 -reconnect_streamed 1 -reconnect_delay_max 5 \
+		-i "$url" -f pulse default &
 	mpv_pid=$!
 
-	# Baked in, not referenced: zsh clears function locals before the EXIT
+	# Disowned so the shell does not announce mpv's death at the prompt --
+	# mpv is never resumed in the foreground here.
+	disown $mpv_pid 2> /dev/null
+
+	# Baked in, not referenced: function locals are cleared before the EXIT
 	# trap runs, so `$mpv_pid` would be empty and mpv would keep playing
 	# after ytcava exited.
 	trap "
@@ -488,4 +636,22 @@ ytcava() {
 	" EXIT INT TERM
 
 	cava
+	local cava_rc=$?
+
+	# Same reasoning as in lofi(): cava runs in the foreground, in its own
+	# process group, so the Ctrl+C that stops it never reaches the shell and
+	# the trap above never fires. mpv has to be stopped here, where the path
+	# is guaranteed to run.
+	kill $mpv_pid 2> /dev/null
+
+	# Wait for mpv to actually be gone before the prompt comes back. `wait`
+	# is not usable here: the job is disowned, so the shell does not track
+	# it any more and `wait $pid` would return straight away.
+	lofi_wait_exit "$mpv_pid"
+
+	stty "$saved_tty" 2> /dev/null
+
+	trap - EXIT INT TERM
+
+	return $cava_rc
 }

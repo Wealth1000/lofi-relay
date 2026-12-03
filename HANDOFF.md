@@ -136,7 +136,8 @@ Deploy, `LOFI_WORKER_BASE` (local, gitignored), Worker verification, transfer-co
 | `.github/workflows/resolve-streams.yml` | 30-min cron + manual dispatch; installs Deno + yt-dlp + curl_cffi, commits document |
 | `data/streams.json` | Published stream document; currently has muxed-fallback URLs from datacenter runner IP |
 | `tests/test_resolver.py` | 9 tests, stubbed yt-dlp seam |
-| `.lofi` | zsh client: 3 backends (worker/json/relay), cover art, cava, restart loop |
+| `lofi-bash` | bash client: 3 backends (worker/json/relay), cover art, cava, restart loop |
+| `lofi-zsh` | zsh edition of the same client (same behaviour) |
 | `worker/index.ts` | Cloudflare Worker — audio-only proxy (deployed, verified 2026-10-15) |
 | `worker/wrangler.toml` | Worker config |
 | `app/config.py` | Env config + `STREAM_LABELS` dict (22 canonical keys) |

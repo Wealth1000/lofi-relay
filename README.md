@@ -351,7 +351,8 @@ lofi-relay/
 │       └── resolve-streams.yml  # the 30-min cron (primary path)
 ├── data/
 │   └── streams.json       # published audio-only URLs (committed by the cron)
-├── .lofi                 # zsh client: json backend (default) + relay fallback
+├── lofi-bash             # bash client: 3 backends (worker/json/relay), cava, restart loop
+├── lofi-zsh              # zsh edition of the same client
 ├── Dockerfile
 ├── requirements.txt
 ├── requirements-dev.txt
