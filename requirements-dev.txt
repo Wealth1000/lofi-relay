@@ -1,2 +1,2 @@
-# Dev-only deps (never installed into the relay image or the Actions runner).
+# Dev-only deps (never installed by the resolver workflow).
 pytest

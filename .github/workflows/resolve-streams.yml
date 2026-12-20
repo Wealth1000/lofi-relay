@@ -2,9 +2,9 @@
 # and publish it as data/streams.json.
 #
 # Runs on a schedule against a FRESH ephemeral runner every time, which is the
-# whole point: the egress IP rotates per run, unlike Render's static one that
-# YouTube has started flagging. Standard runners in a public repository are
-# free and uncapped, and no card is required.
+# whole point: the egress IP rotates per run instead of being a single static
+# datacenter IP that YouTube learns to flag. Standard runners in a public
+# repository are free and uncapped, and no card is required.
 #
 # The document is merge-preserved (see tools/resolve_streams.py): a bad run
 # never blanks a previously good URL, so the raw file is always something a
@@ -43,13 +43,12 @@ jobs:
           python-version: "3.12"
 
       # yt-dlp's JS-challenge solver runs on Deno (ejs remote component), so
-      # the runner needs it the way the Dockerfile does.
+      # the runner needs it installed.
       - name: Install Deno
         run: |
           curl -fsSL https://deno.land/install.sh | sh
           echo "$HOME/.deno/bin" >> "$GITHUB_PATH"
 
-      # Same dependency surface and the same smoke check as the Dockerfile:
       # yt-dlp + curl_cffi must agree on a supported version for browser
       # impersonation to load, and a disagreement surfaces only as a silent
       # fallback to a stock Python fingerprint. Fail the run instead.

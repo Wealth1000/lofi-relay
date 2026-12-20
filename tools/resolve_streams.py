@@ -1,13 +1,12 @@
 """Resolve every configured YouTube source to a playable, audio-only m3u8.
 
-Runs standalone on a GitHub Actions runner (and locally) without the FastAPI
-stack: it imports only app.config (the stream map, labels and env-driven
-constants) and the cookie-jar store, neither of which pulls in the relay.
+Runs standalone on a GitHub Actions runner (and locally): it imports only
+app.config (the stream map, labels and env-driven constants) and the
+cookie-jar store, both pure stdlib.
 
-Why standalone: the runner does not build or boot the relay image. It only
-needs to extract, publish and commit. Keeping the dependency surface at the
-stream map + jar store means a relay refactor can never break the resolver,
-and vice versa.
+Why standalone: the runner only needs to extract, publish and commit. Keeping
+the dependency surface at the stream map + jar store means the resolver never
+needs a server, a container or the client's playback stack.
 
 The result is published as data/streams.json and committed by the workflow.
 The document is merge-preserved: a failed refresh never blanks a previously
@@ -21,6 +20,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import signal
 import sys
 import tempfile
@@ -34,11 +34,28 @@ from yt_dlp.utils import DownloadError
 
 from app.config import LOG_LEVEL, RATE_LIMIT_COOLDOWN, STREAMS, STREAM_LABELS
 from app.services import jar_store
-from app.services.thumbnail import video_id as extract_video_id
 
 log = logging.getLogger(__name__)
 
 DOCUMENT_PATH = "data/streams.json"
+
+# Matches both configured URL shapes -- /watch?v=<id> and /live/<id>. A YouTube
+# video ID is 11 characters of its URL-safe alphabet. The client derives cover
+# art from this ID (i.ytimg.com), so it must stay in the published document.
+_VIDEO_ID = re.compile(
+    r"(?:/live/|/embed/|/shorts/|[?&]v=|youtu\.be/)([\w-]{11})",
+)
+
+
+def extract_video_id(url: str) -> str | None:
+    """Extract the YouTube video ID from a watch or live URL."""
+    match = _VIDEO_ID.search(url)
+
+    if match is None:
+        return None
+
+    return match.group(1)
+
 
 # Audio-only HLS rungs first. Verified live 2026-10-13: the mweb ladder of a
 # live stream carries itag 234 (high) / 233 (low) as audio-only m3u8 variants,
@@ -49,20 +66,18 @@ DOCUMENT_PATH = "data/streams.json"
 FORMAT = "234/233/bestaudio/best"
 
 # Client strategies, tried in order per stream. The default (web) client is
-# the one the audio-only live rungs were verified against; the relay's pinned
-# mweb pair is the fallback, mirroring app/services/youtube.py.
+# the one the audio-only live rungs were verified against; the mweb pair is
+# the fallback when it stops serving them.
 CLIENTS: tuple[tuple[str, ...] | None, ...] = (None, ("mweb", "web_embedded"))
 
 # One extraction attempt that runs longer than this is treated as a
 # per-stream failure rather than letting one channel stall the whole batch.
 ATTEMPT_TIMEOUT = 60
 
-# Keep in sync with app/services/youtube.py: the same YouTube error text means
-# the same state there and here. Login markers = the session (or this runner's
-# IP) is refused outright, so stop the run and preserve the last good
-# document. Rate-limit markers = the shared IP budget is throttled, so cool
-# down once and defer the rest of the run to the next cron tick, which uses a
-# fresh runner IP.
+# Login markers = the session (or this runner's IP) is refused outright, so
+# stop the run and preserve the last good document. Rate-limit markers = the
+# shared IP budget is throttled, so cool down once and defer the rest of the
+# run to the next cron tick, which uses a fresh runner IP.
 _LOGIN_MARKERS = (
     "sign in to confirm",
     "not a bot",
@@ -85,11 +100,10 @@ _impersonation_target: ImpersonateTarget | None = None
 def _impersonate_target() -> ImpersonateTarget | None:
     """Return a Chrome impersonation target, or None when curl_cffi is unusable.
 
-    Copied from app/services/youtube.py so the runner resolves exactly the way
-    the relay does: without browser impersonation yt-dlp sends a stock Python
-    fingerprint, which is what YouTube scores hardest and the usual trigger
-    for a 403 on the player API. Probed once, because yt-dlp raises rather
-    than falling back when the target has no handler.
+    Without browser impersonation yt-dlp sends a stock Python fingerprint,
+    which is what YouTube scores hardest and the usual trigger for a 403 on
+    the player API. Probed once, because yt-dlp raises rather than falling
+    back when the target has no handler.
     """
     global _impersonation_known, _impersonation_target
 
